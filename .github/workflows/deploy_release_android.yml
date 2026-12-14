@@ -43,8 +43,10 @@ env:
 
 jobs:
   deploy:
-    name: Deploy experimental release
+    name: Build APK
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
 
     steps:
       - name: Checkout repo
@@ -114,27 +116,55 @@ jobs:
           ./gradlew assembleRelease
 
       - name: Set version dependent vars
+        id: version
         env:
           EMULATOR_VERSION_MAJOR: ${{ inputs.version_major }}
           EMULATOR_VERSION_MINOR: ${{ inputs.version_minor }}
           EMULATOR_VERSION_PATCH: ${{ inputs.version_patch }}
         run: |
           if [[ -n "$EMULATOR_VERSION_PATCH" ]]; then
-            echo "CEMU_VERSION=$EMULATOR_VERSION_MAJOR.$EMULATOR_VERSION_MINOR.$EMULATOR_VERSION_PATCH" >> $GITHUB_ENV
+            echo "version=$EMULATOR_VERSION_MAJOR.$EMULATOR_VERSION_MINOR.$EMULATOR_VERSION_PATCH" >> $GITHUB_OUTPUT
           else
-            echo "CEMU_VERSION=$EMULATOR_VERSION_MAJOR.$EMULATOR_VERSION_MINOR" >> $GITHUB_ENV
+            echo "version=$EMULATOR_VERSION_MAJOR.$EMULATOR_VERSION_MINOR" >> $GITHUB_OUTPUT
           fi
+
+      - name: Prepare APK
+        run: |
+          mkdir upload
+          mv ./src/android/app/build/outputs/apk/*/*.apk upload/Cemu-${{ steps.version.outputs.version }}.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: upload/
+          retention-days: 14
+
+  # Publishing is a separate (fast) job so that a failure here can be re-run without rebuilding the APK.
+  publish:
+    name: Publish release
+    needs: deploy
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.deploy.outputs.version }}
+    steps:
+      - name: Download APK
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: upload
 
       - name: Create release and tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_DEBUG: api # prints the API request/response to make failures diagnosable
           RELEASE_NOTES: ${{ inputs.release_notes }}
           TARGET_SHA: ${{ inputs.target_sha || github.sha }}
         run: |
-          VERSION=${{ env.CEMU_VERSION }}
-          mkdir upload
-          mv ./src/android/app/build/outputs/apk/*/*.apk upload/Cemu-$VERSION.apk
           echo "[INFO] Release tag: $VERSION"
+          ls -la upload
           # creates the tag $VERSION on the merged commit and publishes the release
           gh release create "$VERSION" ./upload/* \
             --repo "${{ github.repository }}" \
