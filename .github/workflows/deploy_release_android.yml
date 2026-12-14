@@ -124,5 +124,7 @@ jobs:
             --repo "${{ github.repository }}" \
             --target "$TARGET_SHA" \
             --title "Cemu $VERSION" \
+            --prerelease \
+            --latest=false \
             --notes "Experimental release $VERSION${RELEASE_NOTES:+ ($RELEASE_NOTES)}" \
             --generate-notes
