@@ -10,11 +10,23 @@ name: Release Android on PR merge
 # which GitHub restricts on public repositories. The merged PR is looked up from the pushed commit.
 # Pushes that do not belong to a merged PR (direct pushes) do not create a release.
 
+# Only changes to the shipped product trigger the workflow: source code, bundled data, build files and
+# dependencies. Changes limited to GitHub workflows, documentation (*.md), licenses or desktop packaging
+# (dist/) never match, so they neither run this workflow nor create a release.
+
 on:
   push:
     branches:
       - main
       - android-port-dual
+    paths:
+      - "src/**"
+      - "bin/**"
+      - "cmake/**"
+      - "dependencies/**"
+      - "CMakeLists.txt"
+      - "vcpkg.json"
+      - "!**/*.md"
 
 concurrency:
   group: android-release
