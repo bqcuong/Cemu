@@ -35,6 +35,7 @@ concurrency:
 permissions:
   contents: write
   pull-requests: read
+  packages: write # vcpkg binary cache (GitHub Packages)
 
 jobs:
   calculate-version:
@@ -110,6 +111,7 @@ jobs:
     secrets: inherit
     permissions:
       contents: write
+      packages: write
     with:
       version_major: ${{ needs.calculate-version.outputs.major }}
       version_minor: ${{ needs.calculate-version.outputs.minor }}

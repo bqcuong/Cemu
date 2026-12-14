@@ -131,6 +131,12 @@ android {
                     "-DENABLE_WAYLAND=OFF",
                     "-DENABLE_HIDAPI=OFF"
                 )
+                if (System.getenv("USE_CCACHE") == "1") {
+                    arguments(
+                        "-DCMAKE_C_COMPILER_LAUNCHER=ccache",
+                        "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
+                    )
+                }
                 if (versionMajor != null && versionMinor != null) {
                     arguments.addAll(
                         arrayOf(
