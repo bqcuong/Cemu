@@ -225,6 +225,15 @@ size_t RemoveDuplicatesKeepOrder(std::vector<T>& vec)
 
 void SetThreadName(const char* name);
 
+// Hybrid-CPU (big.LITTLE) placement hint for the calling thread. Only has an effect on Android/Linux with
+// asymmetric core clocks (e.g. Snapdragon 865: 4x A55 + 4x A77). No-op everywhere else.
+enum class ThreadCoreClass
+{
+	Performance, // latency critical (PPC core emulation, GPU command processor): fast cores only
+	Background   // shader/pipeline/recompiler worker threads: slow cores only
+};
+void SetThreadCoreClass(ThreadCoreClass coreClass);
+
 inline uint64 MakeU64(uint32 high, uint32 low)
 {
 	return ((uint64)high << 32) | ((uint64)low);
