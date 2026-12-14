@@ -112,16 +112,6 @@ public:
 			m_condition.wait(lock);
 	}
 
-	// waits until the counter is non-zero or the timeout expires
-	// returns true if the counter is non-zero
-	bool waitUntilNonZeroWithTimeout(std::chrono::microseconds timeout)
-	{
-		std::unique_lock lock(m_mutex);
-		if (m_count == 0)
-			m_condition.wait_for(lock, timeout, [this]() { return m_count != 0; });
-		return m_count != 0;
-	}
-
 	bool isZero() const
 	{
 		return m_count == 0;

@@ -143,7 +143,6 @@ void LatteCP_signalEnterWait()
 uint32 LatteCP_readU32Deprc()
 {
 	// no display list active
-	uint32 consecutiveIdleLoops = 0;
 	while (true)
 	{
 		uint32 cmdWord;
@@ -168,9 +167,6 @@ uint32 LatteCP_readU32Deprc()
 		LatteTiming_HandleTimedVsync();
 		LatteAsyncCommands_checkAndExecute();
 		std::this_thread::yield();
-		// if the CPU is slow to submit work, stop burning a host core and back off briefly
-		if (++consecutiveIdleLoops > 64)
-			std::this_thread::sleep_for(std::chrono::microseconds(50));
 		performanceMonitor.gpuTime_idleTime.endMeasuring();
 	}
 	UNREACHABLE;
