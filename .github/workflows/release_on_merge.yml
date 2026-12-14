@@ -1,0 +1,85 @@
+name: Release Android on PR merge
+
+# Runs when a pull request is merged into main (or the fork's default branch).
+#  - PR is a feature  -> minor release (0.5.2 -> 0.6.0)
+#  - anything else    -> patch release (0.5.2 -> 0.5.3)
+# A PR counts as a feature if it has the label "feature", "enhancement" or "feat",
+# or if its title starts with "feat" (e.g. "feat: add screen swap", "feat(ui): ...").
+#
+# pull_request_target is used so that secrets (APK signing) are available for PRs from forks.
+# This is safe because only the already merged commit is checked out, never the PR head.
+
+on:
+  pull_request_target:
+    types: [closed]
+    branches:
+      - main
+      - android-port-dual
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  calculate-version:
+    if: ${{ github.event.pull_request.merged == true }}
+    name: Calculate next version
+    runs-on: ubuntu-latest
+    outputs:
+      major: ${{ steps.calc.outputs.major }}
+      minor: ${{ steps.calc.outputs.minor }}
+      patch: ${{ steps.calc.outputs.patch }}
+      bump: ${{ steps.calc.outputs.bump }}
+    steps:
+      - name: Checkout merged commit (for tags)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+
+      - name: Calculate next version
+        id: calc
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          BASE_VERSION: "0.5.2" # used when no release tag exists yet
+        run: |
+          # latest released version from tags (supports "0.5.2" and "v0.5.2")
+          LATEST=$(git tag --list | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -n 1)
+          LATEST=${LATEST:-$BASE_VERSION}
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$LATEST"
+
+          BUMP=patch
+          if echo ",${PR_LABELS}," | grep -qiE ',(feature|enhancement|feat),'; then
+            BUMP=minor
+          elif echo "$PR_TITLE" | grep -qiE '^feat(\(.*\))?!?:'; then
+            BUMP=minor
+          fi
+
+          if [ "$BUMP" = "minor" ]; then
+            MINOR=$((MINOR + 1)); PATCH=0
+          else
+            PATCH=$((PATCH + 1))
+          fi
+
+          echo "Latest: $LATEST -> Next: $MAJOR.$MINOR.$PATCH ($BUMP release)"
+          echo "major=$MAJOR" >> "$GITHUB_OUTPUT"
+          echo "minor=$MINOR" >> "$GITHUB_OUTPUT"
+          echo "patch=$PATCH" >> "$GITHUB_OUTPUT"
+          echo "bump=$BUMP" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: calculate-version
+    uses: ./.github/workflows/deploy_release_android.yml
+    secrets: inherit
+    permissions:
+      contents: write
+    with:
+      version_major: ${{ needs.calculate-version.outputs.major }}
+      version_minor: ${{ needs.calculate-version.outputs.minor }}
+      version_patch: ${{ needs.calculate-version.outputs.patch }}
+      target_sha: ${{ github.event.pull_request.merge_commit_sha }}
+      release_notes: "${{ needs.calculate-version.outputs.bump }} release from PR #${{ github.event.pull_request.number }}"

@@ -31,11 +31,19 @@ fun getGitHash(): String? = "git log --format=%h -1".runCommand()?.trim()
 
 val versionMajor: Int? = System.getenv("EMULATOR_VERSION_MAJOR")?.toIntOrNull()
 val versionMinor: Int? = System.getenv("EMULATOR_VERSION_MINOR")?.toIntOrNull()
+val versionPatch: Int? = System.getenv("EMULATOR_VERSION_PATCH")?.toIntOrNull()
 
 fun getVersionName(): String {
     if (versionMajor != null && versionMinor != null)
-        return "$versionMajor.$versionMinor"
-    return "0.5.1"
+        return "$versionMajor.$versionMinor.${versionPatch ?: 0}"
+    return "0.5.2"
+}
+
+// monotonically increasing: 0.5.2 -> 502, 0.6.0 -> 600
+fun getVersionCode(): Int {
+    if (versionMajor != null && versionMinor != null)
+        return versionMajor * 10000 + versionMinor * 100 + (versionPatch ?: 0)
+    return 502
 }
 
 val cemuDataFilesFolder = "../../../bin"
@@ -49,7 +57,7 @@ android {
         minSdk = 30
         targetSdk = 35
         versionName = getVersionName()
-        versionCode = 51
+        versionCode = getVersionCode()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -127,7 +135,8 @@ android {
                     arguments.addAll(
                         arrayOf(
                             "-DEMULATOR_VERSION_MAJOR=$versionMajor",
-                            "-DEMULATOR_VERSION_MINOR=$versionMinor"
+                            "-DEMULATOR_VERSION_MINOR=$versionMinor",
+                            "-DEMULATOR_VERSION_PATCH=${versionPatch ?: 0}"
                         )
                     )
                 }
