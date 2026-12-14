@@ -10,6 +10,30 @@ on:
         description: Version minor
         required: false
         type: string
+      version_patch:
+        description: Version patch
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      version_major:
+        required: true
+        type: string
+      version_minor:
+        required: true
+        type: string
+      version_patch:
+        required: true
+        type: string
+      target_sha:
+        required: false
+        type: string
+      release_notes:
+        required: false
+        type: string
+
+permissions:
+  contents: write
 
 env:
   VCPKG_ROOT: "${{github.workspace}}/dependencies/vcpkg"
@@ -25,6 +49,7 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v3
         with:
+          ref: ${{ inputs.target_sha || github.sha }}
           submodules: "recursive"
           fetch-depth: 0
 
@@ -56,6 +81,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           EMULATOR_VERSION_MAJOR: ${{ inputs.version_major }}
           EMULATOR_VERSION_MINOR: ${{ inputs.version_minor }}
+          EMULATOR_VERSION_PATCH: ${{ inputs.version_patch }}
         run: |
           export JAVA_HOME=$JAVA_HOME_21_X64
 
@@ -75,16 +101,30 @@ jobs:
         env:
           EMULATOR_VERSION_MAJOR: ${{ inputs.version_major }}
           EMULATOR_VERSION_MINOR: ${{ inputs.version_minor }}
+          EMULATOR_VERSION_PATCH: ${{ inputs.version_patch }}
         run: |
-          echo "CEMU_VERSION=$EMULATOR_VERSION_MAJOR.$EMULATOR_VERSION_MINOR" >> $GITHUB_ENV
+          if [[ -n "$EMULATOR_VERSION_PATCH" ]]; then
+            echo "CEMU_VERSION=$EMULATOR_VERSION_MAJOR.$EMULATOR_VERSION_MINOR.$EMULATOR_VERSION_PATCH" >> $GITHUB_ENV
+          else
+            echo "CEMU_VERSION=$EMULATOR_VERSION_MAJOR.$EMULATOR_VERSION_MINOR" >> $GITHUB_ENV
+          fi
 
-      - name: Create release
+      - name: Create release and tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+          TARGET_SHA: ${{ inputs.target_sha || github.sha }}
         run: |
           VERSION=${{ env.CEMU_VERSION }}
           mkdir upload
           mv ./src/android/app/build/outputs/apk/*/*.apk upload/Cemu-$VERSION.apk
-          wget -O ghr.tar.gz https://github.com/tcnksm/ghr/releases/download/v0.15.0/ghr_v0.15.0_linux_amd64.tar.gz
-          tar xvzf ghr.tar.gz; rm ghr.tar.gz
-          echo "[INFO] Release tag: v${{ env.CEMU_VERSION }}"
-          RELEASE_BODY=$(printf "Experimental release %s" "${{ env.CEMU_VERSION }}")
-          ghr_v0.15.0_linux_amd64/ghr -b "$RELEASE_BODY" -t ${{ secrets.GITHUB_TOKEN }} -n "Cemu ${{ env.CEMU_VERSION }}" "${{ env.CEMU_VERSION }}" ./upload
+          echo "[INFO] Release tag: $VERSION"
+          # creates the tag $VERSION on the merged commit and publishes the release
+          gh release create "$VERSION" ./upload/* \
+            --repo "${{ github.repository }}" \
+            --target "$TARGET_SHA" \
+            --title "Cemu $VERSION" \
+            --prerelease \
+            --latest=false \
+            --notes "Experimental release $VERSION${RELEASE_NOTES:+ ($RELEASE_NOTES)}" \
+            --generate-notes
