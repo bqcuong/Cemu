@@ -115,6 +115,7 @@ void LatteThread_HandleOSScreen()
 int Latte_ThreadEntry()
 {
 	SetThreadName("LatteThread");
+	SetThreadCoreClass(ThreadCoreClass::Performance);
 	sint32 w,h;
 	WindowSystem::GetWindowPhysSize(w,h);
 

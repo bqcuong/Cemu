@@ -152,6 +152,72 @@ void SetThreadName(const char* name)
 #endif
 }
 
+#if defined(__ANDROID__) || BOOST_OS_LINUX
+#include <sched.h>
+#include <fstream>
+#include <mutex>
+
+namespace
+{
+	struct CoreClassMasks
+	{
+		cpu_set_t performance;
+		cpu_set_t background;
+		bool valid = false;
+	};
+
+	const CoreClassMasks& GetCoreClassMasks()
+	{
+		static CoreClassMasks masks;
+		static std::once_flag once;
+		std::call_once(once, []()
+		{
+			CPU_ZERO(&masks.performance);
+			CPU_ZERO(&masks.background);
+			std::vector<uint64> maxFreq;
+			for (int i = 0; i < CPU_SETSIZE; i++)
+			{
+				std::ifstream f(fmt::format("/sys/devices/system/cpu/cpu{}/cpufreq/cpuinfo_max_freq", i));
+				uint64 freq = 0;
+				if (!(f >> freq))
+					break;
+				maxFreq.push_back(freq);
+			}
+			if (maxFreq.size() < 4)
+				return;
+			uint64 minFreq = *std::min_element(maxFreq.begin(), maxFreq.end());
+			uint64 maxF = *std::max_element(maxFreq.begin(), maxFreq.end());
+			if (minFreq == maxF)
+				return; // symmetric CPU
+			uint32 numFast = 0;
+			for (size_t i = 0; i < maxFreq.size(); i++)
+			{
+				if (maxFreq[i] > minFreq)
+				{
+					CPU_SET((int)i, &masks.performance);
+					numFast++;
+				}
+				else
+					CPU_SET((int)i, &masks.background);
+			}
+			masks.valid = numFast >= 2 && numFast < maxFreq.size();
+		});
+		return masks;
+	}
+}
+
+void SetThreadCoreClass(ThreadCoreClass coreClass)
+{
+	const CoreClassMasks& masks = GetCoreClassMasks();
+	if (!masks.valid)
+		return;
+	const cpu_set_t& set = (coreClass == ThreadCoreClass::Performance) ? masks.performance : masks.background;
+	sched_setaffinity(0, sizeof(cpu_set_t), &set); // pid 0 = calling thread
+}
+#else
+void SetThreadCoreClass(ThreadCoreClass) {}
+#endif
+
 #if BOOST_OS_WINDOWS
 std::pair<DWORD, DWORD> GetWindowsVersion()
 {
