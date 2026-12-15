@@ -234,6 +234,11 @@ enum class ThreadCoreClass
 };
 void SetThreadCoreClass(ThreadCoreClass coreClass);
 
+// Debug aid (Android/Linux): periodically logs which CPU core each thread of the process last ran on and how much
+// CPU time it used, e.g. "OSSched[core=1] cpu=6(big) 87%". No-op on other platforms.
+void StartThreadCoreMonitor(uint32 intervalSeconds);
+void StopThreadCoreMonitor();
+
 inline uint64 MakeU64(uint32 high, uint32 low)
 {
 	return ((uint64)high << 32) | ((uint64)low);
