@@ -214,8 +214,133 @@ void SetThreadCoreClass(ThreadCoreClass coreClass)
 	const cpu_set_t& set = (coreClass == ThreadCoreClass::Performance) ? masks.performance : masks.background;
 	sched_setaffinity(0, sizeof(cpu_set_t), &set); // pid 0 = calling thread
 }
+
+// ---- THREAD_CORE_MONITOR_BEGIN ----
+#include <dirent.h>
+#include <unistd.h>
+#include <atomic>
+#include <thread>
+#include <map>
+#include <sstream>
+
+namespace
+{
+	std::thread s_threadCoreMonitor;
+	std::atomic<bool> s_threadCoreMonitorStop{false};
+
+	struct ThreadStat
+	{
+		std::string name;
+		uint64 ticks = 0; // utime + stime
+		int cpu = -1;     // CPU the thread last ran on
+	};
+
+	bool ReadThreadStat(const std::string& taskDir, ThreadStat& out)
+	{
+		std::ifstream commFile(taskDir + "/comm");
+		std::getline(commFile, out.name);
+		std::ifstream statFile(taskDir + "/stat");
+		std::string line;
+		if (!std::getline(statFile, line))
+			return false;
+		// "pid (comm) state ppid ...": comm may contain spaces/parentheses, so parse after the last ')'
+		size_t pos = line.rfind(')');
+		if (pos == std::string::npos)
+			return false;
+		std::istringstream rest(line.substr(pos + 1));
+		std::string tok;
+		uint64 utime = 0, stime = 0;
+		// first token after ')' is field 3 (state). utime = field 14, stime = field 15, processor = field 39
+		for (int field = 3; rest >> tok; field++)
+		{
+			if (field == 14) utime = std::strtoull(tok.c_str(), nullptr, 10);
+			else if (field == 15) stime = std::strtoull(tok.c_str(), nullptr, 10);
+			else if (field == 39) { out.cpu = std::atoi(tok.c_str()); break; }
+		}
+		out.ticks = utime + stime;
+		return true;
+	}
+
+	void ThreadCoreMonitorFunc(uint32 intervalSeconds)
+	{
+		SetThreadName("CoreMonitor");
+		const long ticksPerSecond = sysconf(_SC_CLK_TCK);
+		const CoreClassMasks& masks = GetCoreClassMasks();
+		if (masks.valid)
+		{
+			std::string big, little;
+			for (int i = 0; i < CPU_SETSIZE; i++)
+			{
+				if (CPU_ISSET(i, &masks.performance)) big += fmt::format("{} ", i);
+				else if (CPU_ISSET(i, &masks.background)) little += fmt::format("{} ", i);
+			}
+			cemuLog_log(LogType::Force, "[CoreMonitor] big cores: {}| little cores: {}", big, little);
+		}
+		else
+			cemuLog_log(LogType::Force, "[CoreMonitor] CPU has symmetric cores or topology is unknown");
+
+		std::map<int, uint64> previousTicks; // tid -> ticks
+		while (!s_threadCoreMonitorStop)
+		{
+			for (uint32 i = 0; i < intervalSeconds * 10 && !s_threadCoreMonitorStop; i++)
+				std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			if (s_threadCoreMonitorStop)
+				break;
+
+			struct Entry { std::string name; int tid; int cpu; double usage; };
+			std::vector<Entry> entries;
+			double total = 0.0;
+			if (DIR* dir = opendir("/proc/self/task"))
+			{
+				while (dirent* ent = readdir(dir))
+				{
+					int tid = std::atoi(ent->d_name);
+					if (tid <= 0)
+						continue;
+					ThreadStat st;
+					if (!ReadThreadStat(fmt::format("/proc/self/task/{}", tid), st))
+						continue;
+					uint64 prev = previousTicks.count(tid) ? previousTicks[tid] : st.ticks;
+					double usage = (double)(st.ticks - prev) * 100.0 / ((double)ticksPerSecond * intervalSeconds);
+					previousTicks[tid] = st.ticks;
+					total += usage;
+					entries.push_back({st.name, tid, st.cpu, usage});
+				}
+				closedir(dir);
+			}
+			std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.usage > b.usage; });
+			const int numCores = (int)sysconf(_SC_NPROCESSORS_CONF);
+			cemuLog_log(LogType::Force, "[CoreMonitor] process total {:.0f}% of one core ({:.0f}% of {} cores)", total, total / std::max(numCores, 1), numCores);
+			for (const Entry& e : entries)
+			{
+				if (e.usage < 1.0)
+					continue;
+				const char* cls = !masks.valid ? "" : (CPU_ISSET(e.cpu, &masks.performance) ? "(big)" : "(little)");
+				cemuLog_log(LogType::Force, "[CoreMonitor]   {:<16} tid={:<6} cpu={}{} {:.0f}%", e.name, e.tid, e.cpu, cls, e.usage);
+			}
+		}
+	}
+}
+
+void StartThreadCoreMonitor(uint32 intervalSeconds)
+{
+	if (s_threadCoreMonitor.joinable())
+		return;
+	s_threadCoreMonitorStop = false;
+	s_threadCoreMonitor = std::thread(ThreadCoreMonitorFunc, std::max<uint32>(intervalSeconds, 1));
+}
+
+void StopThreadCoreMonitor()
+{
+	s_threadCoreMonitorStop = true;
+	if (s_threadCoreMonitor.joinable())
+		s_threadCoreMonitor.join();
+}
+// ---- THREAD_CORE_MONITOR_END ----
 #else
 void SetThreadCoreClass(ThreadCoreClass) {}
+void StartThreadCoreMonitor(uint32) {}
+void StopThreadCoreMonitor() {}
 #endif
 
 #if BOOST_OS_WINDOWS
