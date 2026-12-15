@@ -225,6 +225,7 @@ void Latte_Start()
 	sLatteThreadRunning = true;
 	sLatteThreadFinishedInit = false;
 	sLatteThread = std::thread(Latte_ThreadEntry);
+	StartThreadCoreMonitor(5); // logs which core each thread runs on every 5s
 	// wait until initialized
 	while (!sLatteThreadFinishedInit)
 	{
@@ -240,6 +241,7 @@ void Latte_Stop()
 	sLatteThreadRunning = false;
 	_lock.unlock();
 	sLatteThread.join();
+	StopThreadCoreMonitor();
 }
 
 bool Latte_GetStopSignal()
