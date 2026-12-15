@@ -1307,6 +1307,12 @@ namespace coreinit
 				__OSCheckSystemEvents();
 				if(g_isMulticoreMode == false)
 					coreIndex = (coreIndex + 1) % 3;
+				else if (g_coreRunQueueThreadCount[coreIndex].isZero())
+				{
+					// no runnable thread on the main core. Instead of busy-polling timers (100% host core usage), sleep briefly.
+					// The wait is interrupted as soon as a thread becomes runnable. 500us stays well below the AX (1.7ms min) and alarm granularity
+					g_coreRunQueueThreadCount[coreIndex].waitUntilNonZeroWithTimeout(std::chrono::microseconds(500));
+				}
 			}
 			else
 			{
