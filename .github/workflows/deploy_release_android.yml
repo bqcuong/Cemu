@@ -135,6 +135,8 @@ jobs:
           mkdir upload
           mv ./src/android/app/build/outputs/apk/*/*.apk upload/Cemu-$VERSION.apk
           echo "[INFO] Release tag: $VERSION"
+          # release notes: the commit list computed by the caller (untrusted text, passed via env and a file)
+          { echo "Experimental release $VERSION"; echo; printf '%s\n' "$RELEASE_NOTES"; } > release_notes.md
           # creates the tag $VERSION on the merged commit and publishes the release
           gh release create "$VERSION" ./upload/* \
             --repo "${{ github.repository }}" \
@@ -142,5 +144,4 @@ jobs:
             --title "Cemu $VERSION" \
             --prerelease \
             --latest=false \
-            --notes "Experimental release $VERSION${RELEASE_NOTES:+ ($RELEASE_NOTES)}" \
-            --generate-notes
+            --notes-file release_notes.md
