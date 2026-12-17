@@ -317,6 +317,92 @@ namespace
 			std::max<sint64>(rss, 0) / 1024, std::max<sint64>(appSwap, 0) / 1024, pressureStr);
 	}
 
+	struct MapGroup
+	{
+		uint64 sizeKb = 0, rssKb = 0, swapKb = 0;
+		uint32 count = 0;
+	};
+
+	// Logs where the process memory goes: totals by type (anon/file/shmem) and the largest memory mappings grouped by name.
+	// Reads /proc/self/smaps, which is comparatively slow, so this is only called every ~30 seconds.
+	void LogMemoryBreakdown()
+	{
+		const sint64 rssAnon = ReadProcKb("/proc/self/status", "RssAnon");
+		const sint64 rssFile = ReadProcKb("/proc/self/status", "RssFile");
+		const sint64 rssShmem = ReadProcKb("/proc/self/status", "RssShmem");
+		const sint64 rss = ReadProcKb("/proc/self/status", "VmRSS");
+		const sint64 swap = ReadProcKb("/proc/self/status", "VmSwap");
+		const sint64 vmSize = ReadProcKb("/proc/self/status", "VmSize");
+		cemuLog_log(LogType::Force, "[CoreMonitor] mem breakdown: rss {}MB = anon {}MB + file {}MB + shmem {}MB | swapped {}MB | virtual size {}MB",
+			std::max<sint64>(rss, 0) / 1024, std::max<sint64>(rssAnon, 0) / 1024, std::max<sint64>(rssFile, 0) / 1024,
+			std::max<sint64>(rssShmem, 0) / 1024, std::max<sint64>(swap, 0) / 1024, std::max<sint64>(vmSize, 0) / 1024);
+
+		std::ifstream f("/proc/self/smaps");
+		if (!f)
+			return;
+		struct Mapping { std::string name; uint64 sizeKb = 0, rssKb = 0, swapKb = 0; };
+		std::map<std::string, MapGroup> groups;
+		std::vector<Mapping> mappings;
+		Mapping cur;
+		bool haveCur = false;
+		auto flush = [&]()
+		{
+			if (!haveCur)
+				return;
+			MapGroup& g = groups[cur.name];
+			g.sizeKb += cur.sizeKb; g.rssKb += cur.rssKb; g.swapKb += cur.swapKb; g.count++;
+			if (cur.rssKb + cur.swapKb >= 64 * 1024) // only remember big individual mappings (>= 64MB resident+swapped)
+				mappings.push_back(cur);
+		};
+		std::string line;
+		while (std::getline(f, line))
+		{
+			// a mapping header looks like "7f1234000-7f1238000 rw-p 00000000 00:00 0   /path/name"; field lines look like "Rss:   12 kB"
+			const size_t dash = line.find('-');
+			const size_t space = line.find(' ');
+			bool isHeader = dash != std::string::npos && space != std::string::npos && dash < space;
+			for (size_t i = 0; isHeader && i < dash; i++)
+				isHeader = std::isxdigit((unsigned char)line[i]) != 0;
+			if (isHeader)
+			{
+				flush();
+				cur = Mapping();
+				haveCur = true;
+				std::istringstream hdr(line);
+				std::string range, perms, offset, dev, inode, path;
+				hdr >> range >> perms >> offset >> dev >> inode;
+				std::getline(hdr, path);
+				const size_t first = path.find_first_not_of(' ');
+				path = first == std::string::npos ? std::string() : path.substr(first);
+				if (path.empty())
+					path = "[anon]";
+				else if (path[0] == '/' && path.rfind("/dev/", 0) != 0) // keep device names, shorten file paths to the file name
+					path = path.substr(path.find_last_of('/') + 1);
+				cur.name = path;
+			}
+			else if (haveCur)
+			{
+				if (line.compare(0, 5, "Size:") == 0) cur.sizeKb = std::strtoull(line.c_str() + 5, nullptr, 10);
+				else if (line.compare(0, 4, "Rss:") == 0) cur.rssKb = std::strtoull(line.c_str() + 4, nullptr, 10);
+				else if (line.compare(0, 5, "Swap:") == 0) cur.swapKb = std::strtoull(line.c_str() + 5, nullptr, 10);
+			}
+		}
+		flush();
+
+		std::vector<std::pair<std::string, MapGroup>> sorted(groups.begin(), groups.end());
+		std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.second.rssKb + a.second.swapKb > b.second.rssKb + b.second.swapKb; });
+		for (size_t i = 0; i < sorted.size() && i < 6; i++)
+		{
+			const MapGroup& g = sorted[i].second;
+			if (g.rssKb + g.swapKb < 16 * 1024)
+				break;
+			cemuLog_log(LogType::Force, "[CoreMonitor]   mem group {:<32} rss {:>5}MB swap {:>5}MB ({} mappings, {}MB virtual)", sorted[i].first.substr(0, 32), g.rssKb / 1024, g.swapKb / 1024, g.count, g.sizeKb / 1024);
+		}
+		std::sort(mappings.begin(), mappings.end(), [](const Mapping& a, const Mapping& b) { return a.rssKb + a.swapKb > b.rssKb + b.swapKb; });
+		for (size_t i = 0; i < mappings.size() && i < 4; i++)
+			cemuLog_log(LogType::Force, "[CoreMonitor]   big mapping {:<26} size {:>5}MB rss {:>5}MB swap {:>5}MB", mappings[i].name.substr(0, 26), mappings[i].sizeKb / 1024, mappings[i].rssKb / 1024, mappings[i].swapKb / 1024);
+	}
+
 	void ThreadCoreMonitorFunc(uint32 intervalSeconds)
 	{
 		SetThreadName("CoreMonitor");
@@ -336,6 +422,8 @@ namespace
 			cemuLog_log(LogType::Force, "[CoreMonitor] CPU has symmetric cores or topology is unknown");
 
 		std::map<int, uint64> previousTicks; // tid -> ticks
+		uint32 reportCount = 0;
+		const uint32 breakdownEvery = std::max<uint32>(1, 30 / intervalSeconds); // memory breakdown roughly every 30 seconds
 		while (!s_threadCoreMonitorStop)
 		{
 			for (uint32 i = 0; i < intervalSeconds * 10 && !s_threadCoreMonitorStop; i++)
@@ -366,6 +454,8 @@ namespace
 			}
 			std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.usage > b.usage; });
 			LogMemoryStats();
+			if (reportCount++ % breakdownEvery == 0)
+				LogMemoryBreakdown();
 			const int numCores = (int)sysconf(_SC_NPROCESSORS_CONF);
 			cemuLog_log(LogType::Force, "[CoreMonitor] process total {:.0f}% of one core ({:.0f}% of {} cores)", total, total / std::max(numCores, 1), numCores);
 			for (const Entry& e : entries)
