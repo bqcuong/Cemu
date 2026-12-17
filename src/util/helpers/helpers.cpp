@@ -261,6 +261,62 @@ namespace
 		return true;
 	}
 
+	// returns the value in kB of a "Key:   1234 kB" line from a /proc file, or -1 if not found
+	sint64 ReadProcKb(const char* file, const char* key)
+	{
+		std::ifstream f(file);
+		std::string line;
+		const size_t keyLen = std::strlen(key);
+		while (std::getline(f, line))
+		{
+			if (line.compare(0, keyLen, key) == 0 && line.size() > keyLen && line[keyLen] == ':')
+				return (sint64)std::strtoll(line.c_str() + keyLen + 1, nullptr, 10);
+		}
+		return -1;
+	}
+
+	// parses "some avg10=0.00 ..." / "full avg10=0.00 ..." from /proc/pressure/memory. Returns false if unreadable
+	// (Android may block this file for apps)
+	bool ReadMemoryPressure(double& someAvg10, double& fullAvg10)
+	{
+		std::ifstream f("/proc/pressure/memory");
+		if (!f)
+			return false;
+		std::string line;
+		bool found = false;
+		while (std::getline(f, line))
+		{
+			size_t pos = line.find("avg10=");
+			if (pos == std::string::npos)
+				continue;
+			double v = std::strtod(line.c_str() + pos + 6, nullptr);
+			if (line.compare(0, 4, "some") == 0) { someAvg10 = v; found = true; }
+			else if (line.compare(0, 4, "full") == 0) fullAvg10 = v;
+		}
+		return found;
+	}
+
+	void LogMemoryStats()
+	{
+		const sint64 total = ReadProcKb("/proc/meminfo", "MemTotal");
+		const sint64 available = ReadProcKb("/proc/meminfo", "MemAvailable");
+		const sint64 swapTotal = ReadProcKb("/proc/meminfo", "SwapTotal");
+		const sint64 swapFree = ReadProcKb("/proc/meminfo", "SwapFree");
+		const sint64 cached = ReadProcKb("/proc/meminfo", "Cached");
+		const sint64 rss = ReadProcKb("/proc/self/status", "VmRSS");
+		const sint64 appSwap = ReadProcKb("/proc/self/status", "VmSwap");
+		if (total <= 0 || available < 0)
+			return;
+		std::string pressureStr = "n/a";
+		double some = 0.0, full = 0.0;
+		if (ReadMemoryPressure(some, full))
+			pressureStr = fmt::format("some={:.2f} full={:.2f}", some, full);
+		cemuLog_log(LogType::Force, "[CoreMonitor] mem: system available {}MB of {}MB ({}%), cached {}MB, swap used {}MB of {}MB | cemu rss {}MB, cemu swapped {}MB | pressure(avg10) {}",
+			available / 1024, total / 1024, available * 100 / total, std::max<sint64>(cached, 0) / 1024,
+			std::max<sint64>(swapTotal - swapFree, 0) / 1024, std::max<sint64>(swapTotal, 0) / 1024,
+			std::max<sint64>(rss, 0) / 1024, std::max<sint64>(appSwap, 0) / 1024, pressureStr);
+	}
+
 	void ThreadCoreMonitorFunc(uint32 intervalSeconds)
 	{
 		SetThreadName("CoreMonitor");
@@ -309,6 +365,7 @@ namespace
 				closedir(dir);
 			}
 			std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.usage > b.usage; });
+			LogMemoryStats();
 			const int numCores = (int)sysconf(_SC_NPROCESSORS_CONF);
 			cemuLog_log(LogType::Force, "[CoreMonitor] process total {:.0f}% of one core ({:.0f}% of {} cores)", total, total / std::max(numCores, 1), numCores);
 			for (const Entry& e : entries)
