@@ -1,6 +1,7 @@
 name: Release Android on PR merge
 
-# Runs when a pull request is merged into main or android-rpmn (the fork's default branch).
+# Runs when a pull request is merged into main or android-rpmn (the fork's default branch),
+# or by hand from the Actions tab (Run workflow) on the selected branch.
 #  - PR is a feature  -> minor release (0.5.2 -> 0.6.0)
 #  - anything else    -> patch release (0.5.2 -> 0.5.3)
 # A PR counts as a feature if it has the label "feature", "enhancement" or "feat",
@@ -13,8 +14,21 @@ name: Release Android on PR merge
 # Only changes to the shipped product trigger the workflow: source code, bundled data, build files and
 # dependencies. Changes limited to GitHub workflows, documentation (*.md), licenses or desktop packaging
 # (dist/) never match, so they neither run this workflow nor create a release.
+# (A manual run is not path filtered.)
+#
+# The release notes list the commits that changed those product paths since the previous release tag.
 
 on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Release type (patch = 0.5.5 -> 0.5.6, minor = 0.5.5 -> 0.6.0)
+        required: true
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
   push:
     branches:
       - main
@@ -48,6 +62,7 @@ jobs:
       minor: ${{ steps.calc.outputs.minor }}
       patch: ${{ steps.calc.outputs.patch }}
       bump: ${{ steps.calc.outputs.bump }}
+      notes: ${{ steps.calc.outputs.notes }}
     steps:
       - name: Checkout (for tags)
         uses: actions/checkout@v4
@@ -59,6 +74,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "Manual run, no pull request lookup."
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "number=" >> "$GITHUB_OUTPUT"
+            : > "$RUNNER_TEMP/pr_title"
+            : > "$RUNNER_TEMP/pr_labels"
+            exit 0
+          fi
           PR_JSON=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" \
             --jq '[.[] | select(.merged_at != null)] | first // empty')
           if [ -z "$PR_JSON" ]; then
@@ -77,11 +100,13 @@ jobs:
         if: ${{ steps.pr.outputs.skip == 'false' }}
         env:
           BASE_VERSION: "0.5.2" # used when no release tag exists yet
+          MANUAL_BUMP: ${{ github.event.inputs.bump }}
         run: |
           PR_TITLE=$(cat "$RUNNER_TEMP/pr_title")
           PR_LABELS=$(cat "$RUNNER_TEMP/pr_labels")
           # latest released version from tags (supports "0.5.2" and "v0.5.2")
-          LATEST=$(git tag --list | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -n 1)
+          LATEST_TAG=$(git tag --list | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' | while read -r t; do echo "${t#v} $t"; done | sort -V | tail -n 1 | cut -d' ' -f2)
+          LATEST=${LATEST_TAG#v}
           LATEST=${LATEST:-$BASE_VERSION}
           IFS='.' read -r MAJOR MINOR PATCH <<< "$LATEST"
 
@@ -90,6 +115,10 @@ jobs:
             BUMP=minor
           elif echo "$PR_TITLE" | grep -qiE '^feat(\(.*\))?!?:'; then
             BUMP=minor
+          fi
+
+          if [ -n "$MANUAL_BUMP" ]; then
+            BUMP="$MANUAL_BUMP"
           fi
 
           if [ "$BUMP" = "minor" ]; then
@@ -104,6 +133,30 @@ jobs:
           echo "patch=$PATCH" >> "$GITHUB_OUTPUT"
           echo "bump=$BUMP" >> "$GITHUB_OUTPUT"
 
+          # release notes: commits that changed product files since the previous release tag
+          # If the tag is no longer part of this branch's history (e.g. history was rewritten after the release),
+          # use the commit on this branch that has identical file contents, else the common ancestor.
+          BASE_REF="$LATEST_TAG"
+          if [ -n "$LATEST_TAG" ] && ! git merge-base --is-ancestor "$LATEST_TAG" "${{ github.sha }}"; then
+            TAG_TREE=$(git rev-parse "${LATEST_TAG}^{tree}")
+            BASE_REF=$(git log --format='%H %T' "${{ github.sha }}" | awk -v t="$TAG_TREE" '$2==t {print $1; exit}')
+            BASE_REF=${BASE_REF:-$(git merge-base "$LATEST_TAG" "${{ github.sha }}")}
+            echo "Tag $LATEST_TAG is not in the branch history, using $BASE_REF as the base for the change list."
+          fi
+          if [ -n "$BASE_REF" ]; then RANGE="${BASE_REF}..${{ github.sha }}"; else RANGE="${{ github.sha }}"; fi
+          COMMITS=$(git log --no-merges --format='- %s (%h)' "$RANGE" -- src bin cmake dependencies CMakeLists.txt vcpkg.json ':(exclude)*.md')
+          {
+            echo "notes<<RELEASE_NOTES_EOF"
+            if [ -n "$LATEST_TAG" ]; then
+              echo "Changes since ${LATEST_TAG} ($BUMP release):"
+            else
+              echo "Changes ($BUMP release):"
+            fi
+            echo
+            if [ -n "$COMMITS" ]; then echo "$COMMITS"; else echo "- No product changes since the previous release."; fi
+            echo "RELEASE_NOTES_EOF"
+          } >> "$GITHUB_OUTPUT"
+
   release:
     needs: calculate-version
     if: ${{ needs.calculate-version.outputs.skip == 'false' }}
@@ -117,4 +170,4 @@ jobs:
       version_minor: ${{ needs.calculate-version.outputs.minor }}
       version_patch: ${{ needs.calculate-version.outputs.patch }}
       target_sha: ${{ github.sha }}
-      release_notes: "${{ needs.calculate-version.outputs.bump }} release from PR #${{ needs.calculate-version.outputs.pr_number }}"
+      release_notes: ${{ needs.calculate-version.outputs.notes }}
