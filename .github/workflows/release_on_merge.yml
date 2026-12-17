@@ -1,6 +1,6 @@
 name: Release Android on PR merge
 
-# Runs when a pull request is merged into main (or the fork's default branch).
+# Runs when a pull request is merged into main or android-rpmn (the fork's default branch).
 #  - PR is a feature  -> minor release (0.5.2 -> 0.6.0)
 #  - anything else    -> patch release (0.5.2 -> 0.5.3)
 # A PR counts as a feature if it has the label "feature", "enhancement" or "feat",
@@ -18,7 +18,7 @@ on:
   push:
     branches:
       - main
-      - android-port-dual
+      - android-rpmn
     paths:
       - "src/**"
       - "bin/**"
